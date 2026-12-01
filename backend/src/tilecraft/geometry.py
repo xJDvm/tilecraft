@@ -1,4 +1,4 @@
-"""Planar geometry helpers: bounding boxes, areas and Douglas-Peucker simplification.
+"""Planar geometry helpers: bounding boxes, areas, simplification and rectangle clipping.
 
 Coordinates are ``(x, y)`` float pairs in normalized world space. A line is a
 list of points; a ring is a list of points that is closed implicitly (the last
@@ -9,6 +9,7 @@ tuples, the same representation used by :mod:`tilecraft.quadtree`.
 from __future__ import annotations
 
 import math
+from itertools import pairwise
 
 Point = tuple[float, float]
 """A coordinate pair ``(x, y)``."""
@@ -152,3 +153,173 @@ def simplify_ring(ring: Ring, tolerance: float) -> Ring:
     chain_b = simplify(ring[hi:] + ring[: lo + 1], tolerance)
     result = chain_a[:-1] + chain_b[:-1]
     return result if len(result) >= 3 else []
+
+
+def _check_rect(rect: BBox) -> None:
+    """Raise ``ValueError`` unless ``rect`` is a well-formed bounding box."""
+    if rect[0] > rect[2] or rect[1] > rect[3]:
+        raise ValueError(f"malformed rectangle {rect!r}: minimum exceeds maximum")
+
+
+def _clamp(p: Point, rect: BBox) -> Point:
+    """Return ``p`` moved onto the nearest point of ``rect``."""
+    return (min(max(p[0], rect[0]), rect[2]), min(max(p[1], rect[1]), rect[3]))
+
+
+def _lerp(a: Point, b: Point, t: float) -> Point:
+    """Return the point at parameter ``t`` on the segment ``a``-``b``."""
+    return (a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]))
+
+
+def _clip_segment(a: Point, b: Point, rect: BBox) -> tuple[Point, Point] | None:
+    """Clip the segment ``a``-``b`` to ``rect`` with the Liang-Barsky algorithm.
+
+    Returns the clipped endpoints, or ``None`` if the segment misses the
+    rectangle. Endpoints that were not moved are returned exactly, so that
+    consecutive inside segments share their joining vertex bit-for-bit.
+    """
+    dx = b[0] - a[0]
+    dy = b[1] - a[1]
+    t0 = 0.0
+    t1 = 1.0
+    # Each boundary contributes the inequality p * t <= q: left, right, bottom, top.
+    boundaries = (
+        (-dx, a[0] - rect[0]),
+        (dx, rect[2] - a[0]),
+        (-dy, a[1] - rect[1]),
+        (dy, rect[3] - a[1]),
+    )
+    for p, q in boundaries:
+        if p == 0.0:
+            if q < 0.0:
+                return None
+            continue
+        r = q / p
+        if p < 0.0:
+            t0 = max(t0, r)
+        else:
+            t1 = min(t1, r)
+        if t0 > t1:
+            return None
+    start = a if t0 == 0.0 else _clamp(_lerp(a, b, t0), rect)
+    end = b if t1 == 1.0 else _clamp(_lerp(a, b, t1), rect)
+    return start, end
+
+
+def _flush(part: Line, parts: list[Line]) -> None:
+    """Append ``part`` to ``parts`` unless it is empty or a single repeated point."""
+    if any(p != part[0] for p in part):
+        parts.append(part)
+
+
+def clip_line(points: list[Point], rect: BBox) -> list[Line]:
+    """Clip a polyline to a rectangle.
+
+    Each segment is clipped with Liang-Barsky; runs of consecutive inside
+    segments are merged into parts. A line that leaves and re-enters the
+    rectangle therefore yields several parts. Parts that collapse to a single
+    point (a contact at a corner) are dropped.
+
+    Args:
+        points: The polyline to clip.
+        rect: The clipping rectangle ``(minx, miny, maxx, maxy)``.
+
+    Returns:
+        The inside parts, in input order. Every output point lies in ``rect``.
+
+    Raises:
+        ValueError: if ``rect`` has its minimum above its maximum.
+    """
+    _check_rect(rect)
+    parts: list[Line] = []
+    current: Line = []
+    for a, b in pairwise(points):
+        segment = _clip_segment(a, b, rect)
+        if segment is None:
+            _flush(current, parts)
+            current = []
+            continue
+        start, end = segment
+        if not current or current[-1] != start:
+            _flush(current, parts)
+            current = [start]
+        current.append(end)
+    _flush(current, parts)
+    return parts
+
+
+def _edge_crossing(p: Point, q: Point, axis: int, bound: float, rect: BBox) -> Point:
+    """Return where segment ``p``-``q`` crosses the line ``coordinate[axis] == bound``.
+
+    ``p`` and ``q`` must lie on opposite sides of that line, so the parameter
+    is well defined. The crossing is snapped onto the line and into ``rect``.
+    """
+    t = (bound - p[axis]) / (q[axis] - p[axis])
+    x, y = _lerp(p, q, t)
+    crossing = (bound, y) if axis == 0 else (x, bound)
+    return _clamp(crossing, rect)
+
+
+def _clip_half_plane(ring: Ring, axis: int, bound: float, keep_above: bool, rect: BBox) -> Ring:
+    """Run one Sutherland-Hodgman pass against ``coordinate[axis]`` versus ``bound``.
+
+    Keeps the vertices with ``coordinate[axis] >= bound`` when ``keep_above``
+    is true, and those with ``<= bound`` otherwise.
+    """
+
+    def inside(p: Point) -> bool:
+        return p[axis] >= bound if keep_above else p[axis] <= bound
+
+    out: Ring = []
+    for i, cur in enumerate(ring):
+        prev = ring[i - 1]
+        if inside(cur):
+            if not inside(prev):
+                out.append(_edge_crossing(prev, cur, axis, bound, rect))
+            out.append(cur)
+        elif inside(prev):
+            out.append(_edge_crossing(prev, cur, axis, bound, rect))
+    return out
+
+
+def _clip_ring(ring: Ring, rect: BBox) -> Ring:
+    """Clip a closed ring to ``rect`` with Sutherland-Hodgman, one edge at a time."""
+    minx, miny, maxx, maxy = rect
+    edges = ((0, minx, True), (0, maxx, False), (1, miny, True), (1, maxy, False))
+    for axis, bound, keep_above in edges:
+        ring = _clip_half_plane(ring, axis, bound, keep_above, rect)
+        if not ring:
+            break
+    return ring
+
+
+def clip_polygon(rings: list[Ring], rect: BBox) -> list[Ring]:
+    """Clip a polygon, given as an exterior ring and holes, to a rectangle.
+
+    Each ring is clipped independently with Sutherland-Hodgman. The output
+    may contain degenerate edges along the rectangle boundary.
+
+    Args:
+        rings: The exterior ring followed by zero or more holes.
+        rect: The clipping rectangle ``(minx, miny, maxx, maxy)``.
+
+    Returns:
+        The clipped rings, exterior first. The polygon is dropped (an empty
+        list is returned) when the exterior is empty or vanishes; holes that
+        vanish are dropped.
+
+    Raises:
+        ValueError: if ``rect`` has its minimum above its maximum.
+    """
+    _check_rect(rect)
+    if not rings or not rings[0]:
+        return []
+    exterior = _clip_ring(rings[0], rect)
+    if not exterior:
+        return []
+    result = [exterior]
+    for hole in rings[1:]:
+        clipped = _clip_ring(hole, rect)
+        if clipped:
+            result.append(clipped)
+    return result
