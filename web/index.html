@@ -6,6 +6,45 @@
     <title>tilecraft viewer</title>
   </head>
   <body>
-    <main id="app" aria-label="Vector tile map"></main>
+    <main id="app" aria-label="Vector tile map">
+      <header class="toolbar">
+        <div>
+          <h1>tilecraft viewer</h1>
+          <p class="subtitle" data-testid="dataset-name">loading dataset</p>
+        </div>
+        <div class="controls">
+          <label><input type="checkbox" data-testid="toggle-grid" /> Tile grid</label>
+          <label><input type="checkbox" data-testid="toggle-vertices" /> Raw vertices</label>
+          <label>
+            Cost
+            <select data-testid="cost-metric">
+              <option value="bytes">bytes</option>
+              <option value="ms">ms</option>
+            </select>
+          </label>
+        </div>
+      </header>
+      <div class="map-layout">
+        <div class="map">
+          <canvas data-testid="canvas" aria-label="Map. Drag to pan, scroll or pinch to zoom."></canvas>
+        </div>
+        <section class="stats" aria-label="Tile statistics">
+          <dl>
+            <div><dt>Zoom</dt><dd data-testid="stat-zoom">-</dd></div>
+            <div><dt>Tiles loaded / visible</dt><dd data-testid="stat-tiles">-</dd></div>
+            <div><dt>Bytes on screen</dt><dd data-testid="stat-bytes">-</dd></div>
+            <div><dt>Server cache hit rate</dt><dd data-testid="stat-hit-rate">-</dd></div>
+            <div><dt>Slowest tile</dt><dd data-testid="stat-slowest">-</dd></div>
+          </dl>
+          <p class="caption">Tile cost</p>
+          <div class="legend">
+            <span>cheap</span>
+            <span class="ramp" data-testid="legend"></span>
+            <span>costly</span>
+          </div>
+        </section>
+      </div>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
