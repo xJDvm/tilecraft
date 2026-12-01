@@ -15,7 +15,8 @@ export default tseslint.config(
     },
   },
   {
-    files: ["**/*.ts"],
+    // Type-aware rules only for the viewer, which has its own tsconfig.
+    files: ["web/**/*.ts"],
     extends: [tseslint.configs.strictTypeChecked],
     languageOptions: {
       parserOptions: {
@@ -30,5 +31,10 @@ export default tseslint.config(
         { allowNumber: true },
       ],
     },
+  },
+  {
+    // Root Playwright config and e2e tests: syntax-level checks only.
+    files: ["playwright.config.ts", "e2e/**/*.ts"],
+    extends: [tseslint.configs.recommended],
   },
 );
